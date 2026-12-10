@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+python-dotenv
+groq
+httpx
+SQLAlchemy==2.1.10
+pg8000==1.31.8	
