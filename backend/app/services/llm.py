@@ -236,7 +236,7 @@ def generate_response(
             model=model,
             messages=messages,
             temperature=0.3,
-            max_completion_tokens=350,
+            max_completion_tokens=600,
         )
 
         choice = response.choices[0]
@@ -253,8 +253,14 @@ def generate_response(
         )
 
         if not answer:
+            if products:
+                return (
+                    "I found some products matching your request. "
+                    "You can explore the options below."
+                )
+
             return (
-                "Sorry, I couldn't generate a response. "
+                "I'm having trouble generating a response right now. "
                 "Please try again."
             )
 

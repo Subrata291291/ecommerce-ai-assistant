@@ -85,9 +85,76 @@ def detect_greeting(message: str) -> bool:
     return normalized in greetings
 
 
+
 # --------------------------------------------------
 # FOLLOW-UP INTENT DETECTION
 # --------------------------------------------------
+# --------------------------------------------------
+# COLOUR FILTER
+# --------------------------------------------------
+
+COLOUR_NAMES = (
+    "rose gold",
+    "space black",
+    "midnight blue",
+    "natural titanium",
+    "blue titanium",
+    "black titanium",
+    "graphite",
+    "starlight",
+    "midnight",
+    "navy",
+    "silver",
+    "gold",
+    "beige",
+    "brown",
+    "purple",
+    "orange",
+    "yellow",
+    "green",
+    "pink",
+    "white",
+    "black",
+    "grey",
+    "gray",
+    "red",
+    "blue",
+)
+
+COLOUR_PATTERN = "|".join(
+    re.escape(colour)
+    for colour in sorted(
+        COLOUR_NAMES,
+        key=len,
+        reverse=True,
+    )
+)
+
+COLOUR_FOLLOWUP_PATTERN = re.compile(
+    rf"(?:^|\s)(?:only\s+(?:in\s+)?|just\s+(?:in\s+)?|in\s+)"
+    rf"(?P<colour>{COLOUR_PATTERN})"
+    rf"(?:\s+(?:colour|color))?$",
+    re.IGNORECASE,
+)
+
+
+def extract_colour_filter(message: str):
+    match = COLOUR_FOLLOWUP_PATTERN.search(message.strip())
+
+    if not match:
+        return None
+
+    return match.group("colour").lower()
+
+
+def remove_trailing_colour_filter(message: str) -> str:
+    match = COLOUR_FOLLOWUP_PATTERN.search(message.strip())
+
+    if not match:
+        return message
+
+    return message[:match.start()].strip()
+
 
 def classify_followup(message: str):
     """
@@ -102,6 +169,9 @@ def classify_followup(message: str):
 
     query = message.lower().strip()
     query = re.sub(r"\s+", " ", query)
+
+    if extract_colour_filter(query):
+        return "colour"
 
     price_patterns = [
         r"(?:under|below|less than|up to|upto|at most|max(?:imum)?)\s+(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?",
@@ -190,7 +260,7 @@ def resolve_followup_query(
     resolved_parts = [base_query]
 
     # Keep filters in a predictable order.
-    for filter_type in ("price", "stock"):
+    for filter_type in ("price", "stock", "colour"):
         filter_message = previous_filters.get(filter_type)
 
         if filter_message:
@@ -483,10 +553,17 @@ def chat(request: ChatRequest):
     try:
 
         # Normalize the resolved query, not just the latest message.
-        search_query = normalize_catalog_query(
+        colour_filter = extract_colour_filter(
             resolved_query
         )
 
+        query_without_colour = remove_trailing_colour_filter(
+            resolved_query
+        )
+
+        search_query = normalize_catalog_query(
+            query_without_colour
+        )
         products = []
 
         if len(search_query) >= 2:
@@ -494,6 +571,7 @@ def chat(request: ChatRequest):
             products = retrieve_catalog_products(
                 q=search_query,
                 limit=5,
+                colour_filter=colour_filter,
             )
 
         stock_intent = detect_stock_intent(message)

@@ -140,6 +140,35 @@ def matches_price_filter(product: dict, price_filter: dict) -> bool:
 
     return True
 
+def normalize_attribute_value(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def matches_colour_filter(variation: dict, colour: str) -> bool:
+    requested_colour = normalize_attribute_value(colour)
+
+    for attribute in variation.get("attributes") or []:
+        attribute_name = normalize_attribute_value(
+            attribute.get("name")
+        )
+
+        normalized_name = re.sub(
+            r"[^a-z]",
+            "",
+            attribute_name,
+        )
+
+        if "color" not in normalized_name and "colour" not in normalized_name:
+            continue
+
+        option = normalize_attribute_value(
+            attribute.get("option")
+        )
+
+        if option == requested_colour:
+            return True
+
+    return False
 
 def normalize_search_tokens(query: str) -> list[str]:
     stop_words = {
@@ -423,6 +452,7 @@ def fetch_variations(connection, product_ids):
 def retrieve_catalog_products(
     q: str,
     limit: int = 10,
+    colour_filter: str | None = None,
 ) -> list[dict]:
 
     if not q or len(q.strip()) < 2:
@@ -537,6 +567,40 @@ def retrieve_catalog_products(
                 connection,
                 variable_ids,
             )
+
+        # Apply exact colour filter to WooCommerce variations.
+        if colour_filter:
+            filtered_product_ids = set()
+
+            for product in products:
+                product_id = product["woo_product_id"]
+
+                if product["product_type"] != "variable":
+                    continue
+
+                matching_variations = [
+                    variation
+                    for variation in variations_by_product.get(
+                        product_id,
+                        [],
+                    )
+                    if matches_colour_filter(
+                        variation,
+                        colour_filter,
+                    )
+                ]
+
+                if matching_variations:
+                    variations_by_product[product_id] = (
+                        matching_variations
+                    )
+                    filtered_product_ids.add(product_id)
+
+            products = [
+                product
+                for product in products
+                if product["woo_product_id"] in filtered_product_ids
+            ]
 
         # Build public product responses.
         public_products = [
