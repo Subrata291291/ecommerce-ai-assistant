@@ -22,7 +22,13 @@ parsed = urlparse(DATABASE_URL)
 
 # SSL certificate path
 BASE_DIR = Path(__file__).resolve().parents[2]
-CERT_PATH = BASE_DIR / "certs" / "prod-ca-2021.crt"
+
+CERT_PATH = Path(
+    os.getenv(
+        "DB_SSL_CA_PATH",
+        str(BASE_DIR / "certs" / "prod-ca-2021.crt")
+    )
+)
 
 if not CERT_PATH.exists():
     raise FileNotFoundError(f"SSL certificate not found: {CERT_PATH}")

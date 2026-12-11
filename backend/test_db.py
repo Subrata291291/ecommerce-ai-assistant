@@ -2,6 +2,7 @@
 import os
 import ssl
 from urllib.parse import urlparse, unquote
+from pathlib import Path
 
 import pg8000.dbapi
 from dotenv import load_dotenv
@@ -14,7 +15,11 @@ CERT_PATH = os.path.join(
     "prod-ca-2021.crt"
 )
 
-ssl_context = ssl.create_default_context(cafile=CERT_PATH)
+ca_cert_path = Path(__file__).parent / "certs" / "prod-ca-2021.crt"
+
+ssl_context = ssl.create_default_context(
+    cafile=str(ca_cert_path)
+)
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -31,10 +36,9 @@ def test_database_connection():
         database=parsed.path.lstrip("/"),
         user=unquote(parsed.username or ""),
         password=unquote(parsed.password or ""),
-        ssl_context=ssl.create_default_context(),
+        ssl_context=ssl_context,
         timeout=15,
     )
-
     try:
         cursor = connection.cursor()
 
