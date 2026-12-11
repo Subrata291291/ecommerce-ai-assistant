@@ -44,6 +44,103 @@ def clean_html(value):
     return " ".join(parser.get_text().split())
 
 
+def extract_price_filter(query: str):
+    """
+    Extract price constraints from natural-language queries.
+
+    Returns:
+        cleaned_query, price_filter
+    """
+
+    number = r"(?:\d+(?:,\d{3})*(?:\.\d+)?)"
+
+    patterns = [
+        (
+            "between",
+            rf"\bbetween\s+(?:₹|rs\.?\s*)?({number})\s+"
+            rf"(?:and|to|-)\s+(?:₹|rs\.?\s*)?({number})\b",
+        ),
+        (
+            "under",
+            rf"\b(?:under|below|less\s+than|up\s+to|upto|"
+            rf"at\s+most|max(?:imum)?)\s+"
+            rf"(?:₹|rs\.?\s*)?({number})\b",
+        ),
+        (
+            "above",
+            rf"\b(?:above|over|more\s+than|greater\s+than|"
+            rf"at\s+least|min(?:imum)?)\s+"
+            rf"(?:₹|rs\.?\s*)?({number})\b",
+        ),
+    ]
+
+    for filter_type, pattern in patterns:
+        match = re.search(pattern, query, flags=re.IGNORECASE)
+
+        if not match:
+            continue
+
+        if filter_type == "between":
+            lower = float(match.group(1).replace(",", ""))
+            upper = float(match.group(2).replace(",", ""))
+
+            if lower > upper:
+                lower, upper = upper, lower
+
+            price_filter = {
+                "type": "between",
+                "min": lower,
+                "max": upper,
+            }
+
+        else:
+            value = float(match.group(1).replace(",", ""))
+
+            price_filter = {
+                "type": filter_type,
+                "value": value,
+            }
+
+        cleaned_query = (
+            query[:match.start()] + " " + query[match.end():]
+        )
+
+        return cleaned_query.strip(), price_filter
+
+    return query, None
+
+def matches_price_filter(product: dict, price_filter: dict) -> bool:
+    if not price_filter:
+        return True
+
+    minimum = product.get("price_min")
+    maximum = product.get("price_max")
+
+    if minimum is None and maximum is None:
+        return False
+
+    minimum = float(minimum) if minimum is not None else None
+    maximum = float(maximum) if maximum is not None else minimum
+
+    filter_type = price_filter["type"]
+
+    if filter_type == "under":
+        return minimum is not None and minimum <= price_filter["value"]
+
+    if filter_type == "above":
+        return maximum is not None and maximum >= price_filter["value"]
+
+    if filter_type == "between":
+        return (
+            minimum is not None
+            and maximum is not None
+            and minimum <= price_filter["max"]
+            and maximum >= price_filter["min"]
+        )
+
+    return True
+
+
 def normalize_search_tokens(query: str) -> list[str]:
     stop_words = {
         "show", "me", "showme", "find", "search",
@@ -131,9 +228,11 @@ def matches_iphone_model(query: str, product_name: str) -> bool:
 def to_public_variation(variation):
     price = variation.get("price")
     stock_status = variation.get("stock_status")
+    stock_quantity = variation.get("stock_quantity")
 
     return {
-        "id": variation["woo_variation_id"],
+        "woo_variation_id": variation["woo_variation_id"],
+        "woo_product_id": variation["woo_product_id"],
         "sku": variation.get("sku"),
         "price": float(price) if price is not None else None,
         "regular_price": (
@@ -147,6 +246,11 @@ def to_public_variation(variation):
             else None
         ),
         "stock_status": stock_status,
+        "stock_quantity": (
+            float(stock_quantity)
+            if stock_quantity is not None
+            else None
+        ),
         "is_available": stock_status == "instock",
         "attributes": variation.get("attributes") or [],
         "image": variation.get("image"),
@@ -175,8 +279,10 @@ def build_public_product(product, variations=None):
     ]
 
     price = product.get("price")
+    stock_quantity = product.get("stock_quantity")
+    product_type = product["product_type"]
 
-    if product["product_type"] == "variable":
+    if product_type == "variable":
         min_price, max_price = get_price_range(public_variations)
 
         display_price = (
@@ -185,7 +291,7 @@ def build_public_product(product, variations=None):
             else None
         )
 
-        has_in_stock_variations = any(
+        has_available_variations = any(
             item["is_available"]
             for item in public_variations
         )
@@ -199,36 +305,47 @@ def build_public_product(product, variations=None):
 
         max_price = min_price
         display_price = min_price
-
-        has_in_stock_variations = False
+        has_available_variations = False
 
     return {
-        "id": product["woo_product_id"],
+        "woo_product_id": product["woo_product_id"],
         "name": product["name"],
         "slug": product.get("slug"),
-        "type": product["product_type"],
+        "product_type": product_type,
         "sku": product.get("sku"),
+
         "price": (
             float(price)
             if price is not None
             else None
         ),
+
         "regular_price": (
             float(product["regular_price"])
             if product.get("regular_price") is not None
             else None
         ),
+
         "sale_price": (
             float(product["sale_price"])
             if product.get("sale_price") is not None
             else None
         ),
+
         "price_min": min_price,
         "price_max": max_price,
         "display_price": display_price,
+
         "stock_status": product.get("stock_status"),
+        "stock_quantity": (
+            float(stock_quantity)
+            if stock_quantity is not None
+            else None
+        ),
+
         "is_available": product.get("stock_status") == "instock",
-        "has_in_stock_variations": has_in_stock_variations,
+        "has_available_variations": has_available_variations,
+
         "description": clean_html(product.get("description")),
         "short_description": clean_html(
             product.get("short_description")
@@ -238,7 +355,6 @@ def build_public_product(product, variations=None):
         "permalink": product.get("permalink"),
         "variations": public_variations,
     }
-
 
 PRODUCT_SELECT = """
     SELECT
@@ -251,6 +367,7 @@ PRODUCT_SELECT = """
         regular_price,
         sale_price,
         stock_status,
+        stock_quantity,
         description,
         short_description,
         categories,
@@ -261,7 +378,6 @@ PRODUCT_SELECT = """
         COALESCE(is_active, TRUE) = TRUE
         AND product_status = 'publish'
 """
-
 
 def fetch_variations(connection, product_ids):
     if not product_ids:
@@ -276,6 +392,7 @@ def fetch_variations(connection, product_ids):
             regular_price,
             sale_price,
             stock_status,
+            stock_quantity,
             attributes,
             image
         FROM public.product_variations
@@ -302,6 +419,7 @@ def fetch_variations(connection, product_ids):
 
 
 
+
 def retrieve_catalog_products(
     q: str,
     limit: int = 10,
@@ -310,41 +428,42 @@ def retrieve_catalog_products(
     if not q or len(q.strip()) < 2:
         return []
 
-    tokens = normalize_search_tokens(q)
+    # Extract price constraints before keyword normalization.
+    search_query, price_filter = extract_price_filter(q)
+
+    tokens = normalize_search_tokens(search_query)
 
     if not tokens:
         return []
 
-    conditions = []
-
-    # Fetch extra candidates before strict model filtering.
     candidate_limit = min(max(limit * 10, 50), 200)
 
     params = {
         "candidate_limit": candidate_limit,
     }
 
+    # Stage 1: Search product identity fields.
+    primary_conditions = []
+
     for index, token in enumerate(tokens):
         key = f"term_{index}"
 
-        conditions.append(f"""
+        primary_conditions.append(f"""
             (
                 name ILIKE :{key}
                 OR COALESCE(sku, '') ILIKE :{key}
-                OR COALESCE(short_description, '') ILIKE :{key}
-                OR COALESCE(description, '') ILIKE :{key}
                 OR COALESCE(categories::text, '') ILIKE :{key}
             )
         """)
 
         params[key] = f"%{token}%"
 
-    where_clause = " AND ".join(conditions)
+    primary_where = " AND ".join(primary_conditions)
 
-    query = text(
+    primary_query = text(
         PRODUCT_SELECT
         + f"""
-        AND {where_clause}
+        AND {primary_where}
         ORDER BY name ASC
         LIMIT :candidate_limit
         """
@@ -354,13 +473,49 @@ def retrieve_catalog_products(
         with engine.connect() as connection:
 
             rows = connection.execute(
-                query,
+                primary_query,
                 params,
             ).mappings().all()
 
             products = [dict(row) for row in rows]
 
-            # Apply strict iPhone model filtering.
+            # Stage 2: Search descriptions only if primary search
+            # returns no products.
+            if not products:
+
+                fallback_conditions = []
+
+                for index in range(len(tokens)):
+                    key = f"term_{index}"
+
+                    fallback_conditions.append(f"""
+                        (
+                            COALESCE(short_description, '') ILIKE :{key}
+                            OR COALESCE(description, '') ILIKE :{key}
+                        )
+                    """)
+
+                fallback_where = " AND ".join(
+                    fallback_conditions
+                )
+
+                fallback_query = text(
+                    PRODUCT_SELECT
+                    + f"""
+                    AND {fallback_where}
+                    ORDER BY name ASC
+                    LIMIT :candidate_limit
+                    """
+                )
+
+                rows = connection.execute(
+                    fallback_query,
+                    params,
+                ).mappings().all()
+
+                products = [dict(row) for row in rows]
+
+            # Preserve strict iPhone model filtering.
             if "iphone" in q.lower():
                 products = [
                     product
@@ -371,9 +526,7 @@ def retrieve_catalog_products(
                     )
                 ]
 
-            # Apply the requested result limit after filtering.
-            products = products[:limit]
-
+            # Fetch variations for variable products.
             variable_ids = [
                 product["woo_product_id"]
                 for product in products
@@ -385,7 +538,8 @@ def retrieve_catalog_products(
                 variable_ids,
             )
 
-        return jsonable_encoder([
+        # Build public product responses.
+        public_products = [
             build_public_product(
                 product,
                 variations_by_product.get(
@@ -394,11 +548,25 @@ def retrieve_catalog_products(
                 ),
             )
             for product in products
-        ])
+        ]
+
+        # Apply existing price filter.
+        if price_filter:
+            public_products = [
+                product
+                for product in public_products
+                if matches_price_filter(
+                    product,
+                    price_filter,
+                )
+            ]
+
+        return public_products[:limit]
 
     except Exception:
         logger.exception("Catalog product retrieval failed")
         raise
+
 
 
 

@@ -1,6 +1,7 @@
 
 import logging
 import re
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -17,11 +18,29 @@ router = APIRouter(
 )
 
 
+# --------------------------------------------------
+# REQUEST MODELS
+# --------------------------------------------------
+
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=1000,
+    )
+
+
 class ChatRequest(BaseModel):
     message: str = Field(
         ...,
         min_length=1,
         max_length=1000,
+    )
+
+    history: list[ConversationTurn] = Field(
+        default_factory=list,
+        max_length=12,
     )
 
     @field_validator("message")
@@ -35,9 +54,162 @@ class ChatRequest(BaseModel):
         return value
 
 
-def normalize_catalog_query(message: str) -> str:
+# --------------------------------------------------
+# GREETING DETECTION
+# --------------------------------------------------
+
+def detect_greeting(message: str) -> bool:
+    """
+    Detect standalone greetings only.
+    """
+
+    normalized = message.lower().strip()
+    normalized = re.sub(r"[^\w\s]", "", normalized)
+    normalized = re.sub(r"\s+", " ", normalized)
+
+    greetings = {
+        "hi",
+        "hello",
+        "hey",
+        "hii",
+        "hiii",
+        "hello there",
+        "hi there",
+        "hey there",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "how are you",
+    }
+
+    return normalized in greetings
+
+
+# --------------------------------------------------
+# FOLLOW-UP INTENT DETECTION
+# --------------------------------------------------
+
+def classify_followup(message: str):
+    """
+    Identify standalone follow-up messages.
+
+    Supported:
+    - Price constraints
+    - Stock availability
+
+    Normal product searches are not classified as follow-ups.
+    """
+
     query = message.lower().strip()
-        # Remove stock-related intent phrases before catalog search.
+    query = re.sub(r"\s+", " ", query)
+
+    price_patterns = [
+        r"(?:under|below|less than|up to|upto|at most|max(?:imum)?)\s+(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?",
+        r"(?:above|over|more than|greater than|at least|min(?:imum)?)\s+(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?",
+        r"between\s+(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?\s+(?:and|to|-)\s+(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?",
+    ]
+
+    if any(
+        re.fullmatch(pattern, query)
+        for pattern in price_patterns
+    ):
+        return "price"
+
+    stock_patterns = [
+        r"in stock",
+        r"out of stock",
+        r"available",
+        r"availability",
+        r"sold out",
+        r"unavailable",
+    ]
+
+    if any(
+        re.fullmatch(pattern, query)
+        for pattern in stock_patterns
+    ):
+        return "stock"
+
+    return None
+
+
+# --------------------------------------------------
+# CONVERSATIONAL QUERY REWRITING
+# --------------------------------------------------
+
+def resolve_followup_query(
+    message: str,
+    history: list,
+):
+    """
+    Resolve a standalone follow-up using the previous
+    product-search context.
+
+    The latest filter of the same type replaces the older one.
+    A new product query starts a new search context.
+    """
+
+    current_type = classify_followup(message)
+
+    # Normal product search: start a new context.
+    if not current_type:
+        return message, False
+
+    base_query = None
+    previous_filters = {}
+
+    # Search backward for the previous product-search message.
+    for turn in reversed(history):
+
+        if turn.role != "user":
+            continue
+
+        previous_type = classify_followup(turn.content)
+
+        if previous_type:
+            # Keep the latest previous filter of each type.
+            if previous_type not in previous_filters:
+                previous_filters[previous_type] = turn.content
+
+            continue
+
+        if detect_greeting(turn.content):
+            continue
+
+        base_query = turn.content
+        break
+
+    # No previous product search available.
+    if not base_query:
+        return None, True
+
+    # Current filter replaces the previous filter
+    # of the same type.
+    previous_filters[current_type] = message
+
+    resolved_parts = [base_query]
+
+    # Keep filters in a predictable order.
+    for filter_type in ("price", "stock"):
+        filter_message = previous_filters.get(filter_type)
+
+        if filter_message:
+            resolved_parts.append(filter_message)
+
+    resolved_query = " ".join(resolved_parts)
+
+    return resolved_query, True
+
+
+# --------------------------------------------------
+# CATALOG QUERY NORMALIZATION
+# --------------------------------------------------
+
+def normalize_catalog_query(message: str) -> str:
+
+    query = message.lower().strip()
+
+    # Remove stock-related intent phrases before catalog search.
     query = re.sub(
         r"\b(out\s+of\s+stock|in\s+stock|outofstock|instock|stock)\b",
         " ",
@@ -51,12 +223,11 @@ def normalize_catalog_query(message: str) -> str:
     query = re.sub(r"\bsearch\s+for\b", " ", query)
 
     query = re.sub(
-        
-    r"\b(please|the|a|an|some|any|available|"
-    r"products|product|do|you|have|can|i|want|need|me|"
-    r"which|what|are|is|color|colors|shade|shades|"
-    r"variation|variations|option|options|"
-    r"show|tell|list|give|find)\b",
+        r"\b(please|the|a|an|some|any|available|"
+        r"products|product|do|you|have|can|i|want|need|me|"
+        r"which|what|are|is|color|colors|shade|shades|"
+        r"variation|variations|option|options|"
+        r"show|tell|list|give|find)\b",
         " ",
         query,
     )
@@ -67,12 +238,20 @@ def normalize_catalog_query(message: str) -> str:
     return query
 
 
+# --------------------------------------------------
+# STOCK INTENT DETECTION
+# --------------------------------------------------
 
 def detect_stock_intent(message: str):
     """
     Detect whether the customer is asking about stock availability.
-    Returns: in_stock, out_of_stock, or None.
+
+    Returns:
+        in_stock
+        out_of_stock
+        None
     """
+
     query = message.lower()
     query = re.sub(r"[^a-z0-9\s-]", " ", query)
     query = re.sub(r"\s+", " ", query).strip()
@@ -93,48 +272,73 @@ def detect_stock_intent(message: str):
         r"\bavailability\b",
     ]
 
-    if any(re.search(pattern, query) for pattern in out_of_stock_patterns):
+    if any(
+        re.search(pattern, query)
+        for pattern in out_of_stock_patterns
+    ):
         return "out_of_stock"
 
-    if any(re.search(pattern, query) for pattern in in_stock_patterns):
+    if any(
+        re.search(pattern, query)
+        for pattern in in_stock_patterns
+    ):
         return "in_stock"
 
     return None
 
 
+# --------------------------------------------------
+# VARIATION STOCK CLASSIFICATION
+# --------------------------------------------------
+
 def classify_variation_stock(variation: dict) -> str:
     """
-    Classify a variation only when stock fields agree.
-    Conflicting or missing data is classified as unknown.
+    Classify variation stock without treating backorders
+    as out of stock.
     """
+
     stock_status = variation.get("stock_status")
     is_available = variation.get("is_available")
 
     if stock_status == "instock" and is_available is True:
         return "in_stock"
 
-    if stock_status in ("outofstock", "onbackorder") and is_available is False:
+    if stock_status == "outofstock" and is_available is False:
         return "out_of_stock"
+
+    if stock_status == "onbackorder":
+        return "on_backorder"
 
     return "unknown"
 
 
+# --------------------------------------------------
+# DETERMINISTIC STOCK ANSWER
+# --------------------------------------------------
+
 def build_stock_answer(products: list, stock_intent: str):
     """
-    Build a deterministic stock answer, keeping each product's
-    variations separate.
+    Build a deterministic stock answer,
+    keeping each product's variations separate.
     """
+
     target_status = stock_intent
+
     matching_products = []
     unknown_count = 0
     total_variations = 0
 
     for product in products:
+
         matching_variations = []
 
         for variation in product.get("variations") or []:
+
             total_variations += 1
-            classification = classify_variation_stock(variation)
+
+            classification = classify_variation_stock(
+                variation
+            )
 
             if classification == "unknown":
                 unknown_count += 1
@@ -143,6 +347,7 @@ def build_stock_answer(products: list, stock_intent: str):
                 matching_variations.append(variation)
 
         if matching_variations:
+
             matching_products.append({
                 "name": product.get("name") or "Unnamed product",
                 "price": product.get("price"),
@@ -154,15 +359,17 @@ def build_stock_answer(products: list, stock_intent: str):
     else:
         heading = "Available variations"
 
-    
     if not matching_products:
+
         if not products:
+
             answer = (
                 "I couldn't find any matching products in the catalog. "
                 "Please try a different product name or model."
             )
 
         elif unknown_count:
+
             answer = (
                 f"No variations could be confirmed as {heading.lower()}. "
                 f"{unknown_count} variation(s) have unknown or conflicting "
@@ -170,30 +377,38 @@ def build_stock_answer(products: list, stock_intent: str):
             )
 
         elif target_status == "out_of_stock":
+
             answer = (
                 "None of the matching product variations are currently "
                 "marked as out of stock. All checked variations are in stock."
             )
 
         else:
+
             answer = (
                 "No matching variations are currently confirmed as in stock."
             )
 
         return answer, []
 
-
     lines = [f"{heading}:"]
 
     for product in matching_products:
+
         price = product.get("price")
-        price_text = f" (INR {price})" if price is not None else ""
+
+        price_text = (
+            f" (INR {price})"
+            if price is not None
+            else ""
+        )
 
         lines.append(
             f"\n{product['name']}{price_text}:"
         )
 
         for variation in product["variations"]:
+
             attributes = variation.get("attributes") or []
 
             attribute_text = ", ".join(
@@ -208,6 +423,7 @@ def build_stock_answer(products: list, stock_intent: str):
             lines.append(f"- {attribute_text}")
 
     if unknown_count:
+
         lines.append(
             f"\nNote: {unknown_count} variation(s) have unknown or "
             "conflicting stock information and are not included above."
@@ -216,16 +432,65 @@ def build_stock_answer(products: list, stock_intent: str):
     return "\n".join(lines), matching_products
 
 
+# --------------------------------------------------
+# CHAT ENDPOINT
+# --------------------------------------------------
 
 @router.post("/chat")
 def chat(request: ChatRequest):
+
     message = request.message
 
+    # Resolve follow-up before catalog retrieval.
+    resolved_query, is_followup = resolve_followup_query(
+        message=message,
+        history=request.history,
+    )
+
+    # Ask for a product if a follow-up has no previous context.
+    if is_followup and not resolved_query:
+
+        return {
+            "success": True,
+            "question": message,
+            "answer": (
+                "Sure! Which product are you looking for? "
+                "For example, you can say "
+                "'Bluetooth speakers under 600'."
+            ),
+            "products": [],
+            "product_count": 0,
+            "resolved_query": None,
+        }
+
+    # Handle standalone greetings without catalog search.
+    if detect_greeting(message):
+
+        return {
+            "success": True,
+            "question": message,
+            "answer": (
+                "Hello! Welcome to ZYRALUXE. "
+                "I'm your personal shopping assistant. "
+                "I can help you discover products, check availability, "
+                "and compare features. What are you looking for today?"
+            ),
+            "products": [],
+            "product_count": 0,
+            "resolved_query": None,
+        }
+
     try:
-        search_query = normalize_catalog_query(message)
+
+        # Normalize the resolved query, not just the latest message.
+        search_query = normalize_catalog_query(
+            resolved_query
+        )
+
         products = []
 
         if len(search_query) >= 2:
+
             products = retrieve_catalog_products(
                 q=search_query,
                 limit=5,
@@ -234,8 +499,8 @@ def chat(request: ChatRequest):
         stock_intent = detect_stock_intent(message)
 
         # Stock questions are answered deterministically.
-        # Groq is not used to calculate stock availability.
         if stock_intent:
+
             answer, matching_products = build_stock_answer(
                 products=products,
                 stock_intent=stock_intent,
@@ -249,9 +514,10 @@ def chat(request: ChatRequest):
                 "product_count": len(products),
                 "stock_intent": stock_intent,
                 "matching_stock_product_count": len(matching_products),
+                "resolved_query": resolved_query,
             }
 
-        # Non-stock questions continue through Groq.
+        # Other questions continue through Groq.
         answer = generate_response(
             message=message,
             products=products,
@@ -263,10 +529,13 @@ def chat(request: ChatRequest):
             "answer": answer,
             "products": products,
             "product_count": len(products),
+            "resolved_query": resolved_query,
         }
 
     except Exception:
+
         logger.exception("AI chat request failed")
+
         raise HTTPException(
             status_code=502,
             detail="AI shopping assistant is temporarily unavailable",
