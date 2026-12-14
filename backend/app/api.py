@@ -7,8 +7,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from app.services.llm import generate_response
-from app.catalog_api import retrieve_catalog_products
-
+from app.catalog_api import (
+    retrieve_catalog_products,
+    extract_price_filter,
+)
+from app.services.product_query_rewriter import rewrite_product_query
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +210,7 @@ def classify_followup(message: str):
 # CONVERSATIONAL QUERY REWRITING
 # --------------------------------------------------
 
+
 def resolve_followup_query(
     message: str,
     history: list,
@@ -257,6 +261,11 @@ def resolve_followup_query(
     # of the same type.
     previous_filters[current_type] = message
 
+    # Remove the original price constraint if a newer
+    # standalone price filter exists.
+    if "price" in previous_filters:
+        base_query, _ = extract_price_filter(base_query)
+
     resolved_parts = [base_query]
 
     # Keep filters in a predictable order.
@@ -269,6 +278,7 @@ def resolve_followup_query(
     resolved_query = " ".join(resolved_parts)
 
     return resolved_query, True
+
 
 
 # --------------------------------------------------
@@ -607,19 +617,24 @@ def chat(request: ChatRequest):
             resolved_query
         )
 
-        search_query = normalize_catalog_query(
+        # Rewrite product search query using Groq.
+        rewritten_query = rewrite_product_query(
             query_without_colour
         )
+
+        # Normalize the rewritten query.
+        search_query = normalize_catalog_query(
+            rewritten_query
+        )
+
         products = []
 
         if len(search_query) >= 2:
-
             products = retrieve_catalog_products(
                 q=search_query,
                 limit=5,
                 colour_filter=colour_filter,
             )
-
         
             stock_intent = detect_stock_intent(message)
 
