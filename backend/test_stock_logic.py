@@ -90,7 +90,7 @@ def test_detect_stock_intent(message, expected):
         ),
         (
             {"stock_status": "onbackorder", "is_available": False},
-            "out_of_stock",
+            "on_backorder",
         ),
         (
             {"stock_status": "instock", "is_available": False},
@@ -168,7 +168,7 @@ def test_empty_product_results():
 def test_chat_api_stock_response(monkeypatch, sample_products):
     monkeypatch.setattr(
         "app.api.retrieve_catalog_products",
-        lambda q, limit: sample_products,
+        lambda q, limit, colour_filter=None: sample_products,
     )
 
     response = client.post(
@@ -194,7 +194,7 @@ def test_chat_api_stock_response(monkeypatch, sample_products):
 def test_non_stock_question_uses_llm(monkeypatch):
     monkeypatch.setattr(
         "app.api.retrieve_catalog_products",
-        lambda q, limit: [],
+        lambda q, limit, colour_filter=None: [],
     )
 
     monkeypatch.setattr(

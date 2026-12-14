@@ -1,15 +1,9 @@
-
-import os
-
 import httpx
-from dotenv import load_dotenv
+from app.config import settings
 
-load_dotenv()
-
-STORE_URL = os.getenv("WOOCOMMERCE_STORE_URL", "").rstrip("/")
-CONSUMER_KEY = os.getenv("WOOCOMMERCE_CONSUMER_KEY")
-CONSUMER_SECRET = os.getenv("WOOCOMMERCE_CONSUMER_SECRET")
-
+STORE_URL = settings.woocommerce_base_url
+CONSUMER_KEY = settings.woocommerce_consumer_key
+CONSUMER_SECRET = settings.woocommerce_consumer_secret
 
 def _get_auth_config():
     if not all([STORE_URL, CONSUMER_KEY, CONSUMER_SECRET]):

@@ -178,8 +178,10 @@ def normalize_search_tokens(query: str) -> list[str]:
         "looking", "want", "need", "some",
         "do", "you", "have", "can", "i",
         "any", "is", "are", "get",
-    }
 
+        # Conversational words
+        "about", "and", "its", "price", "in", "stock", "what", "current", "of", "regular", "sale", "how", "much", "discount", "am", "getting", "on",
+    }
     tokens = re.findall(r"[a-z0-9]+", query.lower())
     normalized = []
 
@@ -236,11 +238,20 @@ def matches_iphone_model(query: str, product_name: str) -> bool:
     if generation not in name_tokens:
         return False
 
-    # Match requested model variants.
+    # Reject products that mention multiple iPhone generations.
+    name_generations = [
+        token for token in name_tokens
+        if token.isdigit()
+    ]
+
+    if any(g != generation for g in name_generations):
+        return False
+
+    # Strictly match model variants in both directions.
     variants = ("pro", "plus", "mini", "air")
 
     for variant in variants:
-        if variant in query_tokens and variant not in name_tokens:
+        if (variant in query_tokens) != (variant in name_tokens):
             return False
 
     # Pro and Pro Max must be treated as different models.

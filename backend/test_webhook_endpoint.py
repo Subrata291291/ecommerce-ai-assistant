@@ -27,18 +27,21 @@ def prepare_webhook(monkeypatch):
     Configure test webhook IDs and mock signature verification.
     """
 
-    monkeypatch.setenv(
-        "WOOCOMMERCE_WEBHOOK_PRODUCT_CREATED_ID",
+    monkeypatch.setattr(
+        webhook_api.settings,
+        "woocommerce_webhook_product_created_id",
         TEST_WEBHOOK_IDS["product.created"],
     )
 
-    monkeypatch.setenv(
-        "WOOCOMMERCE_WEBHOOK_PRODUCT_UPDATED_ID",
+    monkeypatch.setattr(
+        webhook_api.settings,
+        "woocommerce_webhook_product_updated_id",
         TEST_WEBHOOK_IDS["product.updated"],
     )
 
-    monkeypatch.setenv(
-        "WOOCOMMERCE_WEBHOOK_PRODUCT_DELETED_ID",
+    monkeypatch.setattr(
+        webhook_api.settings,
+        "woocommerce_webhook_product_deleted_id",
         TEST_WEBHOOK_IDS["product.deleted"],
     )
 

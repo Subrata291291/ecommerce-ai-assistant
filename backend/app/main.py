@@ -1,31 +1,17 @@
 
-import os
-
-from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-# Load backend/.env before reading environment variables.
-load_dotenv()
+from app.config import settings
 
 from app.api import router as chat_router
 from app.catalog_api import router as catalog_router
 from app.webhook_api import router as webhook_router
+from app.policy_api import router as policy_router
 
+ENVIRONMENT = settings.environment
 
-ENVIRONMENT = os.getenv(
-    "ENVIRONMENT",
-    "development",
-).strip().lower()
-
-if ENVIRONMENT not in {"development", "production"}:
-    raise RuntimeError("Invalid ENVIRONMENT configuration.")
-
-FRONTEND_ORIGINS = [
-    origin.strip().rstrip("/")
-    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
-    if origin.strip()
-]
+FRONTEND_ORIGINS = settings.frontend_origin_list
 
 if "*" in FRONTEND_ORIGINS:
     raise RuntimeError("Wildcard CORS origins are not allowed.")
@@ -75,6 +61,7 @@ app.add_middleware(
 app.include_router(chat_router)
 app.include_router(catalog_router)
 app.include_router(webhook_router)
+app.include_router(policy_router)
 
 
 @app.get("/")

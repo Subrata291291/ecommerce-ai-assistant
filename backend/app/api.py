@@ -386,29 +386,57 @@ def classify_variation_stock(variation: dict) -> str:
 # DETERMINISTIC STOCK ANSWER
 # --------------------------------------------------
 
+
 def build_stock_answer(products: list, stock_intent: str):
     """
-    Build a deterministic stock answer,
-    keeping each product's variations separate.
+    Build a deterministic stock answer for simple and variable products.
     """
 
     target_status = stock_intent
 
     matching_products = []
     unknown_count = 0
-    total_variations = 0
 
     for product in products:
 
+        product_type = product.get("product_type") or product.get("type")
+
+        # Simple products use product-level stock information.
+        if product_type == "simple":
+
+            stock_status = product.get("stock_status")
+            is_available = product.get("is_available")
+
+            if stock_status == "instock" and is_available is True:
+                classification = "in_stock"
+
+            elif stock_status == "outofstock" and is_available is False:
+                classification = "out_of_stock"
+
+            else:
+                classification = "unknown"
+
+            if classification == "unknown":
+                unknown_count += 1
+
+            if classification == target_status:
+
+                matching_products.append({
+                    "name": product.get("name") or "Unnamed product",
+                    "price": product.get("price"),
+                    "stock_quantity": product.get("stock_quantity"),
+                    "is_simple": True,
+                    "variations": [],
+                })
+
+            continue
+
+        # Variable products use variation-level stock information.
         matching_variations = []
 
         for variation in product.get("variations") or []:
 
-            total_variations += 1
-
-            classification = classify_variation_stock(
-                variation
-            )
+            classification = classify_variation_stock(variation)
 
             if classification == "unknown":
                 unknown_count += 1
@@ -421,13 +449,14 @@ def build_stock_answer(products: list, stock_intent: str):
             matching_products.append({
                 "name": product.get("name") or "Unnamed product",
                 "price": product.get("price"),
+                "is_simple": False,
                 "variations": matching_variations,
             })
 
     if target_status == "out_of_stock":
-        heading = "Out-of-stock variations"
+        heading = "Out-of-stock products and variations"
     else:
-        heading = "Available variations"
+        heading = "Available products and variations"
 
     if not matching_products:
 
@@ -441,22 +470,24 @@ def build_stock_answer(products: list, stock_intent: str):
         elif unknown_count:
 
             answer = (
-                f"No variations could be confirmed as {heading.lower()}. "
-                f"{unknown_count} variation(s) have unknown or conflicting "
+                f"No products or variations could be confirmed as "
+                f"{target_status.replace('_', ' ')}. "
+                f"{unknown_count} item(s) have unknown or conflicting "
                 "stock information. Please contact us to confirm availability."
             )
 
         elif target_status == "out_of_stock":
 
             answer = (
-                "None of the matching product variations are currently "
-                "marked as out of stock. All checked variations are in stock."
+                "None of the matching products or variations are currently "
+                "marked as out of stock."
             )
 
         else:
 
             answer = (
-                "No matching variations are currently confirmed as in stock."
+                "No matching products or variations are currently "
+                "confirmed as in stock."
             )
 
         return answer, []
@@ -473,9 +504,25 @@ def build_stock_answer(products: list, stock_intent: str):
             else ""
         )
 
-        lines.append(
-            f"\n{product['name']}{price_text}:"
-        )
+        lines.append(f"\n{product['name']}{price_text}:")
+
+        if product.get("is_simple"):
+
+            quantity = product.get("stock_quantity")
+
+            if target_status == "in_stock":
+                status_text = "In stock"
+            else:
+                status_text = "Out of stock"
+
+            if quantity is not None:
+                lines.append(
+                    f"- {status_text} (Quantity: {quantity})"
+                )
+            else:
+                lines.append(f"- {status_text}")
+
+            continue
 
         for variation in product["variations"]:
 
@@ -493,10 +540,9 @@ def build_stock_answer(products: list, stock_intent: str):
             lines.append(f"- {attribute_text}")
 
     if unknown_count:
-
         lines.append(
-            f"\nNote: {unknown_count} variation(s) have unknown or "
-            "conflicting stock information and are not included above."
+            f"\nNote: {unknown_count} item(s) have unknown or "
+            "conflicting stock information."
         )
 
     return "\n".join(lines), matching_products
@@ -574,26 +620,69 @@ def chat(request: ChatRequest):
                 colour_filter=colour_filter,
             )
 
-        stock_intent = detect_stock_intent(message)
+        
+            stock_intent = detect_stock_intent(message)
 
-        # Stock questions are answered deterministically.
-        if stock_intent:
+            # Detect whether the customer also asks about price.
+            query_lower = message.lower()
 
-            answer, matching_products = build_stock_answer(
-                products=products,
-                stock_intent=stock_intent,
+            price_intent = any(
+                term in query_lower
+                for term in ("price", "cost", "how much")
             )
 
-            return {
-                "success": True,
-                "question": message,
-                "answer": answer,
-                "products": products,
-                "product_count": len(products),
-                "stock_intent": stock_intent,
-                "matching_stock_product_count": len(matching_products),
-                "resolved_query": resolved_query,
-            }
+            # Handle stock and combined price + stock questions deterministically.
+            if stock_intent:
+
+                answer, matching_products = build_stock_answer(
+                    products=products,
+                    stock_intent=stock_intent,
+                )
+
+                if price_intent and matching_products:
+
+                    lines = []
+
+                    for product in matching_products:
+
+                        name = product.get("name") or "This product"
+                        price = product.get("price")
+                        quantity = product.get("stock_quantity")
+
+                        if price is not None:
+                            price_text = f"The current price of {name} is INR {price}."
+                        else:
+                            price_text = (
+                                f"The current price of {name} could not be confirmed."
+                            )
+
+                        if stock_intent == "in_stock":
+
+                            stock_text = "It is currently in stock."
+
+                            if quantity is not None:
+                                stock_text = (
+                                    f"It is currently in stock with "
+                                    f"{quantity} units available."
+                                )
+
+                        else:
+                            stock_text = "It is currently out of stock."
+
+                        lines.append(f"{price_text} {stock_text}")
+
+                    answer = "\n".join(lines)
+
+                return {
+                    "success": True,
+                    "question": message,
+                    "answer": answer,
+                    "products": products,
+                    "product_count": len(products),
+                    "stock_intent": stock_intent,
+                    "matching_stock_product_count": len(matching_products),
+                    "resolved_query": resolved_query,
+                }
 
         # Other questions continue through Groq.
         answer = generate_response(

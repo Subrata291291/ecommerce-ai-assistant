@@ -1,17 +1,15 @@
 import json
 import logging
-import os
 
-from dotenv import load_dotenv
 from groq import Groq
 
+from app.config import settings
 
-load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-api_key = os.getenv("GROQ_API_KEY")
-model = os.getenv("GROQ_MODEL")
+api_key = settings.groq_api_key
+model = settings.groq_model
 
 if not api_key:
     raise ValueError("GROQ_API_KEY is missing")
@@ -25,6 +23,7 @@ client = Groq(
     timeout=30.0,
     max_retries=0,
 )
+
 
 
 SYSTEM_PROMPT = """
@@ -50,9 +49,11 @@ RESPONSE STYLE:
 9. Product details are displayed separately in product cards below
    your message.
 10. Your message is the short conversational introduction to those cards.
-11. When product cards are supplied, do NOT repeat product names,
-    prices, product links, long specifications, or stock labels that
-    are already visible in the cards.
+11. When product cards are supplied, do NOT unnecessarily repeat
+    product names, prices, product links, long specifications, or
+    stock labels that are already visible in the cards.
+    However, always answer directly when the customer explicitly
+    asks about any of these details.
 12. For a successful product search, write a natural one- or two-sentence
     introduction, such as:
     "I found a few options that match your budget. You can compare them below."
@@ -73,34 +74,52 @@ RESPONSE STYLE:
     decorative bullets, special symbols, or corrupted text.
 22. Do not repeat product links in your answer.
 
+PRICE INTERPRETATION RULES:
+23. The "price" field represents the current selling price.
+24. The "regular_price" field represents the original regular price.
+25. The "sale_price" field represents the discounted sale price.
+26. Never confuse regular_price, sale_price, and price.
+27. When a customer asks for the regular price and sale price,
+    report both fields separately using their exact supplied values.
+28. When sale_price is available, do not describe the regular_price
+    as the current selling price.
+29. If sale_price is null or empty, do not invent a sale price.
+30. If regular_price is null or empty, do not invent a regular price.
+31. If a customer asks only for the current price, use the price field.
+32. Never calculate or assume a discount unless the supplied catalog
+    data explicitly supports it.
+33. If the customer asks about a discount or savings, only answer
+    using price information supported by the supplied catalog data.
+
 STOCK AND VARIATION RULES:
-23. For variable products, use variation_summary as the primary source
+34. For variable products, use variation_summary as the primary source
     for overall availability.
-24. Only claim that all variations are in stock when
+35. Only claim that all variations are in stock when
     variation_data_complete is true,
     in_stock_variations equals total_variations,
     and unknown_stock_variations equals zero.
-25. If some variations are in stock and others are not,
+36. If some variations are in stock and others are not,
     explain that availability depends on the selected variation.
-26. If unknown_stock_variations is greater than zero,
+37. If unknown_stock_variations is greater than zero,
     never claim that all variations are available.
-27. If variation_summary is missing or incomplete,
+38. If variation_summary is missing or incomplete,
     do not make a definite claim about all variations.
-28. Use individual variation details only for attributes, prices,
+39. Use individual variation details only for attributes, prices,
     and stock information actually supplied.
-29. For simple products, use product-level stock_status and is_available.
-30. Never assume that a variable product is fully available just because
+40. For simple products, use product-level stock_status and is_available.
+41. Never assume that a variable product is fully available just because
     its parent product has stock_status="instock".
-31. Treat "onbackorder" as backorder, not as confirmed in-stock
+42. Treat "onbackorder" as backorder, not as confirmed in-stock
     or out-of-stock.
-32. Only say a color is available when that color exists in that
+43. Only say a color is available when that color exists in that
     product's variation data and its is_available field is true.
-33. Never combine variation attributes from different products.
-34. If stock information is unknown or conflicting, say that it
+44. Never combine variation attributes from different products.
+45. If stock information is unknown or conflicting, say that it
     could not be confirmed rather than guessing.
 
 You are a shopping assistant, not a payment or order-processing agent.
 """
+
 
 
 def compact_products(
@@ -173,6 +192,8 @@ def compact_products(
             "type": product_type,
             "sku": product.get("sku"),
             "price": product.get("price"),
+            "regular_price": product.get("regular_price"),
+            "sale_price": product.get("sale_price"),
             "price_min": product.get("price_min"),
             "price_max": product.get("price_max"),
 

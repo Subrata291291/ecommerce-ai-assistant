@@ -4,11 +4,8 @@ import hashlib
 import hmac
 import json
 import logging
-import os
-
 import httpx
 
-from dotenv import load_dotenv
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
@@ -24,9 +21,7 @@ from app.services.woocommerce import (
     fetch_product_by_id,
     fetch_all_product_variations,
 )
-
-
-load_dotenv()
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +34,10 @@ ALLOWED_TOPICS = {
     "product.deleted",
 }
 
-WEBHOOK_TOPIC_ENV = {
-    "product.created": "WOOCOMMERCE_WEBHOOK_PRODUCT_CREATED_ID",
-    "product.updated": "WOOCOMMERCE_WEBHOOK_PRODUCT_UPDATED_ID",
-    "product.deleted": "WOOCOMMERCE_WEBHOOK_PRODUCT_DELETED_ID",
+WEBHOOK_TOPIC_SETTINGS = {
+    "product.created": "woocommerce_webhook_product_created_id",
+    "product.updated": "woocommerce_webhook_product_updated_id",
+    "product.deleted": "woocommerce_webhook_product_deleted_id",
 }
 
 router = APIRouter(
@@ -61,8 +56,8 @@ def verify_webhook_signature(
 ) -> bool:
     """Verify WooCommerce HMAC-SHA256 webhook signature."""
 
-    secret = os.getenv("WOOCOMMERCE_WEBHOOK_SECRET")
-
+    secret = settings.woocommerce_webhook_secret
+    
     if not secret or not signature:
         return False
 
@@ -106,6 +101,7 @@ def parse_positive_integer(
     return parsed
 
 
+
 def validate_webhook_topic_mapping(
     webhook_id: int,
     topic: str,
@@ -113,29 +109,26 @@ def validate_webhook_topic_mapping(
     """
     Validate that the incoming webhook ID matches
     the configured webhook topic.
-
-    The topic header is not covered by WooCommerce's
-    payload HMAC signature.
     """
 
     expected_ids = {}
 
-    for configured_topic, env_name in WEBHOOK_TOPIC_ENV.items():
-        raw_id = os.getenv(env_name)
+    for configured_topic, setting_name in WEBHOOK_TOPIC_SETTINGS.items():
+        raw_id = getattr(settings, setting_name)
 
         if not raw_id:
             raise RuntimeError(
-                f"Missing required environment variable: {env_name}"
+                f"Missing required environment variable: {setting_name}"
             )
 
         try:
             configured_id = parse_positive_integer(
                 raw_id,
-                env_name,
+                setting_name,
             )
         except ValueError as exc:
             raise RuntimeError(
-                f"Invalid webhook configuration: {env_name}"
+                f"Invalid webhook configuration: {setting_name}"
             ) from exc
 
         expected_ids[configured_topic] = configured_id
@@ -161,6 +154,7 @@ def validate_webhook_topic_mapping(
         raise ValueError(
             "Webhook ID does not match the configured topic."
         )
+
 
 
 def verify_product_deleted(product_id: int) -> bool:
