@@ -102,6 +102,8 @@ def parse_positive_integer(
 
 
 
+
+
 def validate_webhook_topic_mapping(
     webhook_id: int,
     topic: str,
@@ -114,12 +116,11 @@ def validate_webhook_topic_mapping(
     expected_ids = {}
 
     for configured_topic, setting_name in WEBHOOK_TOPIC_SETTINGS.items():
+
         raw_id = getattr(settings, setting_name)
 
-        if not raw_id:
-            raise RuntimeError(
-                f"Missing required environment variable: {setting_name}"
-            )
+        if raw_id is None or not str(raw_id).strip():
+            continue
 
         try:
             configured_id = parse_positive_integer(
@@ -132,6 +133,12 @@ def validate_webhook_topic_mapping(
             ) from exc
 
         expected_ids[configured_topic] = configured_id
+
+    # At least one webhook must be configured.
+    if not expected_ids:
+        raise RuntimeError(
+            "At least one WooCommerce webhook ID must be configured."
+        )
 
     # Every configured webhook must have a unique ID.
     configured_id_values = list(expected_ids.values())
@@ -332,6 +339,59 @@ async def woocommerce_webhook(request: Request):
     # --------------------------------------------------------
 
     payload = await read_limited_body(request)
+
+
+    # --------------------------------------------------------
+    # Handle WooCommerce activation ping (no HMAC signature)
+    # --------------------------------------------------------
+
+    signature = request.headers.get(
+        "X-WC-Webhook-Signature",
+        "",
+    ).strip()
+
+    if not signature:
+        try:
+            ping_text = payload.decode("ascii").strip()
+            key, separator, value = ping_text.partition("=")
+
+            if (
+                separator
+                and key == "webhook_id"
+                and value.isdecimal()
+            ):
+                ping_id = parse_positive_integer(
+                    value,
+                    "webhook_id",
+                )
+
+                configured_ids = []
+
+                for setting_name in WEBHOOK_TOPIC_SETTINGS.values():
+                    raw_id = getattr(settings, setting_name, None)
+
+                    if raw_id is not None and str(raw_id).strip():
+                        configured_ids.append(
+                            parse_positive_integer(
+                                raw_id,
+                                setting_name,
+                            )
+                        )
+
+                if ping_id in configured_ids:
+                    logger.info(
+                        "WooCommerce activation ping accepted. Webhook ID: %s",
+                        ping_id,
+                    )
+
+                    return {
+                        "success": True,
+                        "message": "WooCommerce activation ping received.",
+                    }
+
+        except (UnicodeDecodeError, ValueError):
+            pass
+
 
     # --------------------------------------------------------
     # 2. Verify HMAC signature
