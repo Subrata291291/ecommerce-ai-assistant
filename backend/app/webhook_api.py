@@ -373,10 +373,13 @@ async def woocommerce_webhook(request: Request):
             "X-WC-Webhook-ID",
         )
 
-        delivery_id = parse_positive_integer(
-            request.headers.get("X-WC-Webhook-Delivery-ID"),
+        delivery_id = request.headers.get(
             "X-WC-Webhook-Delivery-ID",
-        )
+            "",
+        ).strip()
+
+        if not delivery_id or len(delivery_id) > 128:
+            raise ValueError("X-WC-Webhook-Delivery-ID is invalid.")
 
     except ValueError:
         raise HTTPException(

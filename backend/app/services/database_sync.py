@@ -955,7 +955,7 @@ def deactivate_product(
 
 def claim_webhook_event(
     webhook_id: int,
-    delivery_id: int,
+    delivery_id: str,
     topic: str,
     product_id: int,
     payload_hash: str,
